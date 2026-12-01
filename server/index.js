@@ -24,6 +24,17 @@ const ALLOWED_ORIGINS = (process.env.ALLOWED_ORIGIN
   .split(',').map(s => s.trim()).filter(Boolean)
 
 const anthropic = new Anthropic({ apiKey: process.env.ANTHROPIC_API_KEY })
+
+// Model settings shared by every Paul request (one place to change at the next model retirement).
+// Thinking is on by default on this model and counts toward max_tokens, so the cap leaves room
+// for it on top of the reply; 'low' effort keeps the time to first spoken sentence short.
+// Shown when the model returns no text (e.g. it declines the request) instead of an empty bubble.
+const PAUL_NO_ANSWER = "I'm not able to answer that one. Could you ask it another way?"
+const PAUL_MODEL_PARAMS = {
+  model: 'claude-sonnet-5-5',
+  max_tokens: 4096,
+  output_config: { effort: 'low' },
+}
 const sb = createClient(process.env.SUPABASE_URL, process.env.SUPABASE_SERVICE_ROLE_KEY, {
   auth: { persistSession: false }
 })
@@ -826,8 +837,7 @@ async function paulChat(userId, messages, lang) {
   // Tool-use loop — Paul can call lookup_bible_passage before answering
   const apiMessages = messages.map(m => ({ role: m.role, content: m.content }))
   let resp = await anthropic.messages.create({
-    model: 'claude-sonnet-4-5-20250929',
-    max_tokens: 1024,
+    ...PAUL_MODEL_PARAMS,
     system: sys,
     messages: apiMessages,
     tools: BIBLE_TOOLS
@@ -864,8 +874,7 @@ async function paulChat(userId, messages, lang) {
     apiMessages.push({ role: 'user', content: toolResults })
 
     resp = await anthropic.messages.create({
-      model: 'claude-sonnet-4-5-20250929',
-      max_tokens: 1024,
+      ...PAUL_MODEL_PARAMS,
       system: sys,
       messages: apiMessages,
       tools: BIBLE_TOOLS
@@ -884,8 +893,7 @@ async function paulChat(userId, messages, lang) {
       content: 'Search budget reached — answer the user now with what you have already gathered.'
     })) })
     resp = await anthropic.messages.create({
-      model: 'claude-sonnet-4-5-20250929',
-      max_tokens: 1024,
+      ...PAUL_MODEL_PARAMS,
       system: sys,
       messages: apiMessages,
       // Keep the tool defs present so the cached tools+system prefix stays byte-stable,
@@ -897,7 +905,7 @@ async function paulChat(userId, messages, lang) {
     logPaulUsage('cap', resp)
   }
 
-  const answer = resp.content.filter(b => b.type === 'text').map(b => b.text).join('').trim()
+  const answer = resp.content.filter(b => b.type === 'text').map(b => b.text).join('').trim() || PAUL_NO_ANSWER
 
   // Persist both turns
   if (userId) {
@@ -951,8 +959,7 @@ async function paulChatStream(userId, messages, lang, onSentence) {
   while (true) {
     let buffer = ''
     const stream = anthropic.messages.stream({
-      model: 'claude-sonnet-4-5-20250929',
-      max_tokens: 1024,
+      ...PAUL_MODEL_PARAMS,
       system: sys,
       messages: apiMessages,
       // Always send the tool defs so the cached tools+system prefix stays byte-stable.
@@ -996,6 +1003,7 @@ async function paulChatStream(userId, messages, lang, onSentence) {
     // Final answer turn — speak any trailing partial sentence.
     if (buffer.trim()) onSentence(buffer.trim())
     answer = final.content.filter(b => b.type === 'text').map(b => b.text).join('').trim()
+    if (!answer) { answer = PAUL_NO_ANSWER; onSentence(answer) }
     break
   }
 
